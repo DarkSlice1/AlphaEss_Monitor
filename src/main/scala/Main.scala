@@ -79,123 +79,125 @@ object Main extends App with LazyLogging {
   val systemControl = new api.forecast.solar.SystemControl(alpha,forecast)
 
   var now = LocalDateTime.now()
-  var TenSecondCycle = new ScheduledThreadPoolExecutor(10)
+ // var TenSecondCycle = new ScheduledThreadPoolExecutor(10)
   var OneHourCycle = new ScheduledThreadPoolExecutor(10)
   var HeartBeatCycle = new ScheduledThreadPoolExecutor(10)
+  var metricsExecutor = new ScheduledThreadPoolExecutor(10)
+
 
   //sync settings
   alpha.run()
   systemControl.ResetSync()
+  RunSystem()
 
-  val GatherRealTimeMetrics = new Runnable {
-    override def run(): Unit = {
-
-      //run in a 10 second loop
-      try {
-        if (alphaEnabled) {
-          alpha.run()
-        }
-      }
-      catch {
-        case ex: Exception =>
-          alpha.token = Token.empty() //it appears that the token should last 2 years , but we get a 401 after a few hours....
-          logger.error("ERROR Running alphaEss - cleaning token, Exception : " + ex.printStackTrace());
-      }
-      try {
-        if (tapoEnabled) {
-          tapo.Run()
-        }
-      }
-      catch {
-        case ex: Exception => logger.error("ERROR Running tapo - cleaning token, Exception : " + ex.printStackTrace());
-      }
-      try {
-        if (emberEnabled) {
+  def RunSystem() {
+    try {
+      if (alphaEnabled) {
+        scheduleCollector("alpha", 10) {
           ember.Run()
         }
       }
-      catch {
-        case ex: Exception => logger.error("ERROR Running ember - cleaning token, Exception : " + ex.printStackTrace());
+    }
+    catch {
+      case ex: Exception =>
+        alpha.token = Token.empty() //it appears that the token should last 2 years , but we get a 401 after a few hours....
+        logger.error("ERROR Running alphaEss - cleaning token, Exception : " + ex.printStackTrace());
+    }
+
+    try {
+      if (tapoEnabled) {
+        scheduleCollector("tapo", 10) {
+          ember.Run()
+        }
       }
-      try {
-        if (myEnergiEnabled) {
+    }
+    catch {
+      case ex: Exception => logger.error("ERROR Running tapo - cleaning token, Exception : " + ex.printStackTrace());
+    }
+
+    try {
+      if (emberEnabled) {
+        scheduleCollector("Ember", 10) {
+          ember.Run()
+        }
+      }
+    }
+    catch {
+      case ex: Exception => logger.error("ERROR Running ember - cleaning token, Exception : " + ex.printStackTrace());
+    }
+
+    try {
+      if (myEnergiEnabled) {
+        scheduleCollector("Zappi", 10) {
           myenergi_zappi.Run()
+        }
+
+        scheduleCollector("Eddi", 10) {
           myenergi_eddi.Run()
+        }
+
+        scheduleCollector("Harvi", 10) {
           myenergi_harvi.Run()
         }
       }
-      catch {
-        case ex: Exception => logger.error("ERROR Running myEnergi - cleaning token, Exception : " + ex.printStackTrace());
-      }
-      try {
-        if (controlEnabled) {
-          systemControl.canWeDumpExcessEnergyToGrid(alpha.getBatteryPercentage,alpha.getCurrentGridPull)
-          systemControl.canWeDumpBatteryToGrid(alpha.getBatteryPercentage)
-        }
-      }
-      catch {
-        case ex: Exception => logger.error("ERROR Running SystemControl - cleaning token, Exception : " + ex.printStackTrace());
-      }
+    }
+    catch {
+      case ex: Exception => logger.error("ERROR Running myEnergi - cleaning token, Exception : " + ex.printStackTrace());
+    }
 
-      lastMetricCheckTime = Instant.now()
-      logger.info("All Metrics Gathered : " + Calendar.getInstance().getTime)
+    try {
+      scheduleCollector("EnergyDump", 10) {
+        CheckEnergyDump()
+      }
+    }
+    catch {
+      case ex: Exception => logger.error("ERROR Running EnergyDumpCheck, Exception : " + ex.printStackTrace());
     }
   }
 
-  def PublishSolarForecastNightlySummaryMetrics()= {
-      try {
-        //make sure we have a full days set of data first
-        if (applicationStartTime.until(Instant.now(), ChronoUnit.HOURS) > 12) {
-          //what was today's solar generation as a percentage of forecasted
-          forecast.RunNightlySummaryMetrics(alpha.reporter.DailySolarGeneration)
-          logger.info("Publish Daily forecasting Metrics")
+  ///Thread handling
+  def scheduleCollector(
+                         name: String,
+                         interval: Long
+                       )(task: => Unit): Unit = {
+
+    metricsExecutor.scheduleAtFixedRate(
+      new Runnable {
+        override def run(): Unit = {
+
+          val start = System.nanoTime()
+
+          try {
+            task
+          } catch {
+            case scala.util.control.NonFatal(ex) =>
+              logger.error(s"$name collection failed", ex)
+          } finally {
+            val elapsed =
+              (System.nanoTime() - start) / 1000000
+
+            logger.info(
+              s"$name completed in ${elapsed}ms"
+            )
+          }
         }
-        else {
-          logger.info("Didn't publish metrics, not a full days worth")
-        }
-        alpha.resetDailyCounter()
-      }
-      catch {
-        case ex: Exception => logger.info("ERROR: " + ex.toString);
-      }
+      },
+      1,
+      interval,
+      TimeUnit.SECONDS
+    )
   }
 
-  val HeatBeatCheck = new Runnable {
-    override def run(): Unit = {
-      logger.info("Running HeartBeatCheck")
 
-      if(Instant.now().isAfter(lastMetricCheckTime.plus(1, ChronoUnit.MINUTES)))
-      {
-        logger.error("We've stopped collecting metric data...")
-        logger.info("Stopping... ")
-        TenSecondCycle.shutdown()
-        logger.info("Starting up again... ")
-        TenSecondCycle = new ScheduledThreadPoolExecutor(10)
-        TenSecondCycle.scheduleAtFixedRate(GatherRealTimeMetrics, 1, 10, TimeUnit.SECONDS)
-        logger.info("Running again... ")
-      }
-
-      if(Instant.now().isAfter(lastHourlyRunCheckTime.plus(1, ChronoUnit.HOURS).plus(1, ChronoUnit.MINUTES)))
-      {
-        logger.error("Hourly Run has stopped...")
-        logger.info("Stopping... ")
-        OneHourCycle.shutdown()
-        logger.info("Starting up again... ")
-        now = LocalDateTime.now()
-        OneHourCycle = new ScheduledThreadPoolExecutor(10)
-        OneHourCycle.scheduleAtFixedRate(HourlyRun, Duration.between(now, now.plusHours(1).truncatedTo(ChronoUnit.HOURS)).toMillis+1000, TimeUnit.HOURS.toMillis(1), TimeUnit.MILLISECONDS)
-        HourlyRun.run()
-        logger.info("Running again... ")
-      }
-    }
-  }
-
+  //--------------------------------------
+  //-------------------------------------
+  // Hour Event Handling
+  //--------------------------------------
+  //-------------------------------------
 
   val HourlyRun = new Runnable {
       override def run(): Unit = {
       logger.info("running hourly Check")
-
-
 
       Calendar.getInstance().get(Calendar.HOUR_OF_DAY) match
       {
@@ -270,20 +272,83 @@ object Main extends App with LazyLogging {
       }
     }
 
+  def PublishSolarForecastNightlySummaryMetrics()= {
+    try {
+      //make sure we have a full days set of data first
+      if (applicationStartTime.until(Instant.now(), ChronoUnit.HOURS) > 12) {
+        //what was today's solar generation as a percentage of forecasted
+        forecast.RunNightlySummaryMetrics(alpha.reporter.DailySolarGeneration)
+        logger.info("Publish Daily forecasting Metrics")
+      }
+      else {
+        logger.info("Didn't publish metrics, not a full days worth")
+      }
+      alpha.resetDailyCounter()
+    }
+    catch {
+      case ex: Exception => logger.info("ERROR: " + ex.toString);
+    }
+  }
 
-  // run Every 10 seconds
-  TenSecondCycle.scheduleAtFixedRate(GatherRealTimeMetrics, 1, 10, TimeUnit.SECONDS)
+  def CheckEnergyDump(): Unit = {
+    try {
+      if (controlEnabled) {
+        systemControl.canWeDumpExcessEnergyToGrid(alpha.getBatteryPercentage,alpha.getCurrentGridPull)
+        systemControl.canWeDumpBatteryToGrid(alpha.getBatteryPercentage)
+      }
+    }
+    catch {
+      case ex: Exception => logger.error("ERROR Running SystemControl - cleaning token, Exception : " + ex.printStackTrace());
+    }
+    lastMetricCheckTime = Instant.now()
+  }
 
-  // run Every 30 seconds
-  HeartBeatCycle.scheduleAtFixedRate(HeatBeatCheck, 1, 30, TimeUnit.SECONDS)
+  //--------------------------------------
+  //-------------------------------------
+  // 30 sec EHealth Check Handling
+  //--------------------------------------
+  //-------------------------------------
 
-  // run at the top of every hour
-  OneHourCycle.scheduleAtFixedRate(HourlyRun, Duration.between(now, now.plusHours(1).truncatedTo(ChronoUnit.HOURS)).toMillis+1000, TimeUnit.HOURS.toMillis(1), TimeUnit.MILLISECONDS)
 
+  val HeatBeatCheck = new Runnable {
+    override def run(): Unit = {
+      logger.info("Running HeartBeatCheck")
+
+      if(Instant.now().isAfter(lastMetricCheckTime.plus(1, ChronoUnit.MINUTES)))
+      {
+        logger.error("We've stopped collecting metric data...")
+        logger.info("Stopping... ")
+        metricsExecutor.shutdown()
+        logger.info("Starting up again... ")
+        metricsExecutor = new ScheduledThreadPoolExecutor(10)
+        RunSystem()
+        logger.info("Running again... ")
+      }
+
+      if(Instant.now().isAfter(lastHourlyRunCheckTime.plus(1, ChronoUnit.HOURS).plus(1, ChronoUnit.MINUTES)))
+      {
+        logger.error("Hourly Run has stopped...")
+        logger.info("Stopping... ")
+        OneHourCycle.shutdown()
+        logger.info("Starting up again... ")
+        now = LocalDateTime.now()
+        OneHourCycle = new ScheduledThreadPoolExecutor(10)
+        OneHourCycle.scheduleAtFixedRate(HourlyRun, Duration.between(now, now.plusHours(1).truncatedTo(ChronoUnit.HOURS)).toMillis+1000, TimeUnit.HOURS.toMillis(1), TimeUnit.MILLISECONDS)
+        HourlyRun.run()
+        logger.info("Running again... ")
+      }
+    }
+  }
 
   private def startKamon(config: Config) = {
     logger.info("Starting Kamon reporters...." + config.getStringList("kamon.reporters").toString)
     Kamon.loadModules()
     Kamon.init(config)
   }
+
+  // run at the top of every hour
+  OneHourCycle.scheduleAtFixedRate(HourlyRun, Duration.between(now, now.plusHours(1).truncatedTo(ChronoUnit.HOURS)).toMillis+1000, TimeUnit.HOURS.toMillis(1), TimeUnit.MILLISECONDS)
+  // run Every 30 seconds
+  HeartBeatCycle.scheduleAtFixedRate(HeatBeatCheck, 1, 30, TimeUnit.SECONDS)
+
 }
