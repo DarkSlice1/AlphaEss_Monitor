@@ -79,7 +79,6 @@ object Main extends App with LazyLogging {
   val systemControl = new api.forecast.solar.SystemControl(alpha,forecast)
 
   var now = LocalDateTime.now()
- // var TenSecondCycle = new ScheduledThreadPoolExecutor(10)
   var OneHourCycle = new ScheduledThreadPoolExecutor(10)
   var HeartBeatCycle = new ScheduledThreadPoolExecutor(10)
   var metricsExecutor = new ScheduledThreadPoolExecutor(10)
@@ -94,7 +93,7 @@ object Main extends App with LazyLogging {
     try {
       if (alphaEnabled) {
         scheduleCollector("alpha", 10) {
-          ember.Run()
+          alpha.run()
         }
       }
     }
@@ -107,12 +106,12 @@ object Main extends App with LazyLogging {
     try {
       if (tapoEnabled) {
         scheduleCollector("tapo", 10) {
-          ember.Run()
+          tapo.Run()
         }
       }
     }
     catch {
-      case ex: Exception => logger.error("ERROR Running tapo - cleaning token, Exception : " + ex.printStackTrace());
+      case ex: Exception => logger.error("ERROR Running tapo, Exception : " + ex.printStackTrace());
     }
 
     try {
@@ -123,7 +122,7 @@ object Main extends App with LazyLogging {
       }
     }
     catch {
-      case ex: Exception => logger.error("ERROR Running ember - cleaning token, Exception : " + ex.printStackTrace());
+      case ex: Exception => logger.error("ERROR Running ember, Exception : " + ex.printStackTrace());
     }
 
     try {
@@ -142,7 +141,7 @@ object Main extends App with LazyLogging {
       }
     }
     catch {
-      case ex: Exception => logger.error("ERROR Running myEnergi - cleaning token, Exception : " + ex.printStackTrace());
+      case ex: Exception => logger.error("ERROR Running myEnergi - Exception : " + ex.printStackTrace());
     }
 
     try {
